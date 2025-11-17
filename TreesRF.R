@@ -3,15 +3,14 @@ library(vroom)
 library(tidymodels)
 library(tidyverse)
 library(dplyr)
-library(doParallel)
-
-cl <- makePSOCKcluster(10)
-registerDoParallel(cl)
 
 #importing data
 test <- vroom('./test.csv')
-train <- vroom('./train.csv') %>%
+train <- vroom('./train.csv') %>% 
   mutate(Cover_Type = as.factor(Cover_Type))
+
+#EDA
+# summary(train)
 
 #recipe
 recipe <- recipe(Cover_Type~., data = train) %>%
@@ -29,55 +28,33 @@ recipe <- recipe(Cover_Type~., data = train) %>%
   step_zv(all_predictors())
 
 #model
-rf_tune_spec <- rand_forest(
-  mtry = tune(),
-  min_n = tune(),
-  trees = 1000
-) %>% 
-  set_engine("ranger", num.threads = 1) %>% # This is still correct
+rf <- rand_forest(mtry = 9,
+                  min_n = 2,
+                  trees = 1000) %>% 
+  set_engine("ranger") %>% 
   set_mode("classification")
 
-rf_tune_workflow <- workflow() %>% 
+rf_workflow <- workflow() %>% 
   add_recipe(recipe) %>% 
-  add_model(rf_tune_spec)
+  add_model(rf)
 
 #cross validation
-data_folds <- vfold_cv(train, v = 10, strata = Cover_Type)
+data_folds <- vfold_cv(train, v = 15, strata = Cover_Type)
 
-#Tuning grid
-rf_grid <- grid_regular(
-  mtry(range = c(5, 25)),
-  min_n(range = c(2, 15)),
-  levels = 3
-)
-
-#Run the tuning process
-tune_results <- rf_tune_workflow %>%
-  tune_grid(
-    resamples = data_folds,
-    grid = rf_grid,
-    metrics = metric_set(accuracy),
-    # FIX: Explicitly tell tune_grid to parallelize over the resamples
-    control = control_grid(parallel_over = "resamples") 
+cv_results <- rf_workflow %>%
+  fit_resamples(
+    resamples = data_folds
   )
 
-# See the results
-collect_metrics(tune_results)
+# Added: View the CV results
+collect_metrics(cv_results)
 
-# Select the single best set of parameters
-best_params <- tune_results %>%
-  select_best(metric = "accuracy")
-
-# Finalize your *workflow* with these best parameters
-final_rf_workflow <- rf_tune_workflow %>%
-  finalize_workflow(best_params)
-
-#fit final model
-final_rf_fit <- final_rf_workflow %>%
+#fit model
+rf_fit <- rf_workflow %>%
   fit(data = train)
 
 #predictions
-predictions <- predict(final_rf_fit, new_data = test)
+predictions <- predict(rf_fit, new_data = test)
 
 #file submission
 submission <- bind_cols(
@@ -87,6 +64,3 @@ submission <- bind_cols(
   rename(Cover_Type = .pred_class)
 
 vroom_write(submission, "submissionRF.csv", delim = ",")
-
-# Stop the cluster
-stopCluster(cl)
